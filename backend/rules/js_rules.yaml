@@ -1,0 +1,100 @@
+rules:
+  - id: xss-innerhtml
+    pattern: $EL.innerHTML = $INPUT
+    message: "XSS risk: Assigning to innerHTML with unsanitized input allows cross-site scripting attacks. Use textContent or DOMPurify.sanitize()."
+    severity: ERROR
+    languages: [javascript, typescript]
+
+  - id: xss-document-write
+    pattern: document.write($INPUT)
+    message: "XSS risk: document.write() with user-controlled input allows injection of arbitrary HTML. Avoid this API."
+    severity: ERROR
+    languages: [javascript, typescript]
+
+  - id: dangerous-eval
+    pattern: eval($INPUT)
+    message: "Code injection risk: eval() executes arbitrary JavaScript. Never use with user input."
+    severity: ERROR
+    languages: [javascript, typescript]
+
+  - id: dangerous-settimeout-string
+    patterns:
+      - pattern: setTimeout($STRING, ...)
+      - metavariable-regex:
+          metavariable: $STRING
+          regex: "^['\"]"
+    message: "Code injection risk: setTimeout() with a string argument behaves like eval(). Use a function reference instead."
+    severity: ERROR
+    languages: [javascript, typescript]
+
+  - id: dangerous-setinterval-string
+    patterns:
+      - pattern: setInterval($STRING, ...)
+      - metavariable-regex:
+          metavariable: $STRING
+          regex: "^['\"]"
+    message: "Code injection risk: setInterval() with a string argument behaves like eval(). Use a function reference instead."
+    severity: ERROR
+    languages: [javascript, typescript]
+
+  - id: hardcoded-secret-const
+    patterns:
+      - pattern: const $VAR = "..."
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: ".*(password|passwd|pwd|secret|apiKey|api_key|token|auth|key).*"
+    message: "Hardcoded secret: '$VAR' contains a hardcoded credential. Use environment variables (process.env.VAR_NAME) instead."
+    severity: WARNING
+    languages: [javascript, typescript]
+
+  - id: hardcoded-secret-let
+    patterns:
+      - pattern: let $VAR = "..."
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: ".*(password|passwd|pwd|secret|apiKey|api_key|token|auth|key).*"
+    message: "Hardcoded secret: '$VAR' contains a hardcoded credential. Use environment variables instead."
+    severity: WARNING
+    languages: [javascript, typescript]
+
+  - id: insecure-random-math
+    pattern: Math.random()
+    message: "Insecure randomness: Math.random() is not cryptographically secure. Use crypto.getRandomValues() or the Node.js crypto module for security-sensitive operations."
+    severity: WARNING
+    languages: [javascript, typescript]
+
+  - id: prototype-pollution
+    pattern: $OBJ[__proto__] = $VAL
+    message: "Prototype pollution risk: Directly assigning to __proto__ can corrupt the object prototype chain, affecting all objects."
+    severity: ERROR
+    languages: [javascript, typescript]
+
+  - id: sql-injection-template-literal
+    patterns:
+      - pattern: $DB.query(`... ${...} ...`)
+    message: "SQL injection risk: Template literal used in SQL query. Use parameterized queries with placeholders (?) instead."
+    severity: ERROR
+    languages: [javascript, typescript]
+
+  - id: dangerous-react-dangerouslysetinnerhtml
+    pattern: dangerouslySetInnerHTML={{__html: $INPUT}}
+    message: "XSS risk: dangerouslySetInnerHTML with unsanitized input allows XSS. Sanitize with DOMPurify before using."
+    severity: ERROR
+    languages: [javascript, typescript]
+
+  - id: cors-wildcard
+    patterns:
+      - pattern: res.header("Access-Control-Allow-Origin", "*")
+    message: "Insecure CORS: Wildcard CORS header allows any origin to make requests. Restrict to specific trusted domains."
+    severity: WARNING
+    languages: [javascript, typescript]
+
+  - id: no-https-url
+    patterns:
+      - pattern: $VAR = "http://..."
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: ".*(url|endpoint|api|host|server).*"
+    message: "Insecure transport: Hardcoded HTTP URL should be HTTPS to prevent man-in-the-middle attacks."
+    severity: WARNING
+    languages: [javascript, typescript]

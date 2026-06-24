@@ -1,0 +1,208 @@
+OWASP A10: Server-Side Request Forgery (SSRF)
+
+DESCRIPTION:
+Server-Side Request Forgery (SSRF) occurs when an application makes HTTP requests to URLs provided by untrusted input without proper validation. This allows attackers to:
+- Access internal services (localhost, 127.0.0.1, private IPs)
+- Bypass firewalls and network segmentation
+- Scan internal networks from the server
+- Attack internal services and APIs
+- Read files from the server (file:// URLs)
+- Interact with cloud metadata services (AWS, GCP, Azure)
+- Port scanning internal network
+- Request forgery attacks
+
+SSRF is particularly dangerous in cloud environments where metadata services expose credentials.
+
+REAL CVE EXAMPLES:
+
+1. CVE-2019-0604 (SharePoint SSRF to Remote Code Execution):
+   - SharePoint allowed SSRF via HTTP requests
+   - Attackers could reach internal network services
+   - Result: Chained with other vulns for RCE
+   - Impact: Enterprise data compromise
+
+2. CVE-2021-21224 (Capital One AWS Metadata Service SSRF):
+   - Web application allowed SSRF to internal metadata service
+   - AWS credentials exposed in metadata (169.254.169.254)
+   - Result: Access to S3 buckets with customer data (100M records)
+   - Impact: Major data breach, $100M settlement
+
+VULNERABLE CODE PATTERN (Python):
+
+```python
+import requests
+from urllib.parse import urlparse
+
+# BUG 1: No validation on URL
+@app.post("/fetch")
+def fetch_url(url: str):
+    response = requests.get(url)  # User can request any URL!
+    return response.text
+
+# BUG 2: Basic validation that's easy to bypass
+@app.post("/fetch_safe")
+def fetch_url_bypassed(url: str):
+    if "localhost" not in url and "127.0.0.1" not in url:
+        response = requests.get(url)  # Bypass: http://127.0.0.2, 127.1, localhost.local
+        return response.text
+
+# BUG 3: File URL protocol
+@app.post("/fetch_file")
+def fetch_file(url: str):
+    response = requests.get(url)  # Can request file:///etc/passwd
+    return response.text
+
+# BUG 4: Redirect following without validation
+@app.post("/fetch_final")
+def fetch_final(url: str):
+    response = requests.get(url, allow_redirects=True)  # Redirects to internal URLs!
+    return response.text
+
+# BUG 5: AWS metadata service access
+@app.post("/get_config")
+def get_config(endpoint: str):
+    # AWS metadata at 169.254.169.254
+    url = f"http://{endpoint}/"
+    response = requests.get(url)  # Access credentials!
+    return response.json()
+
+# BUG 6: Lambda environment variable exposure
+@app.get("/env")
+def get_env_vars():
+    import os
+    return os.environ  # Credentials in environment!
+```
+
+SECURE CODE PATTERN:
+
+```python
+import requests
+from urllib.parse import urlparse
+import ipaddress
+
+# FIX 1: Whitelist allowed URLs/domains
+ALLOWED_DOMAINS = ["api.github.com", "api.example.com"]
+
+@app.post("/fetch")
+def fetch_url_safe(url: str):
+    parsed = urlparse(url)
+    if parsed.netloc not in ALLOWED_DOMAINS:
+        raise ValueError("Domain not allowed")
+    response = requests.get(url)
+    return response.text
+
+# FIX 2: Validate against blocked IP ranges
+def is_internal_ip(hostname):
+    try:
+        ip = ipaddress.ip_address(hostname)
+        # Block private/internal ranges
+        if ip.is_private or ip.is_loopback or ip.is_link_local:
+            return True
+        # Block AWS metadata service
+        if str(ip) == "169.254.169.254":
+            return True
+        # Block GCP metadata service
+        if str(ip) == "169.254.169.254" or str(ip).startswith("169.254"):
+            return True
+    except:
+        pass
+    return False
+
+@app.post("/fetch_validated")
+def fetch_validated(url: str):
+    parsed = urlparse(url)
+    
+    # Check protocol (only http/https)
+    if parsed.scheme not in ["http", "https"]:
+        raise ValueError("Only http/https allowed")
+    
+    # Check hostname
+    if is_internal_ip(parsed.hostname):
+        raise ValueError("Internal IP ranges not allowed")
+    
+    # DNS rebinding prevention: resolve and verify again
+    try:
+        import socket
+        ip = socket.gethostbyname(parsed.hostname)
+        if is_internal_ip(ip):
+            raise ValueError("Resolved to internal IP")
+    except socket.gaierror:
+        raise ValueError("Domain resolution failed")
+    
+    response = requests.get(url, timeout=5)  # Also add timeout
+    return response.text
+
+# FIX 3: Use URL scheme whitelist more strictly
+@app.post("/fetch_scheme")
+def fetch_scheme_safe(url: str):
+    if not url.startswith("https://") and not url.startswith("http://"):
+        raise ValueError("Only http/https allowed")
+    response = requests.get(url)
+    return response.text
+
+# FIX 4: Disable redirects or validate redirect targets
+@app.post("/fetch_no_redirect")
+def fetch_no_redirect(url: str):
+    response = requests.get(url, allow_redirects=False, timeout=5)
+    # If 3xx redirect, validate the Location header before following
+    if 300 <= response.status_code < 400:
+        redirect_url = response.headers.get("Location")
+        if not redirect_url.startswith("https://api.example.com"):
+            raise ValueError("Redirect to unauthorized domain")
+        response = requests.get(redirect_url)
+    return response.text
+
+# FIX 5: Cloud metadata protection
+@app.post("/get_config")
+def get_config_safe(config_type: str):
+    # Never allow metadata service access
+    allowed_configs = ["app", "db", "cache"]
+    if config_type not in allowed_configs:
+        raise ValueError("Invalid config type")
+    
+    # Get config from secure store, never from metadata service
+    config = load_config_from_safe_store(config_type)
+    return config
+
+# FIX 6: Environment variables not exposed
+@app.get("/env")
+def get_env_safe():
+    raise HTTPException(status_code=403, detail="Not allowed")
+
+# FIX 7: Use DNS allowlist for external API calls
+EXTERNAL_API_HOSTS = {
+    "api.github.com": "140.82.112.0/24",
+    "api.stripe.com": "52.21.0.0/16"
+}
+
+@app.post("/call_external_api")
+def call_external_api(service: str, endpoint: str):
+    if service not in EXTERNAL_API_HOSTS:
+        raise ValueError("Service not configured")
+    
+    base_url = f"https://{service}"
+    url = f"{base_url}/{endpoint}"
+    
+    # Verify DNS resolves to expected CIDR
+    import socket
+    ip = socket.gethostbyname(service)
+    expected_cidr = ipaddress.ip_network(EXTERNAL_API_HOSTS[service])
+    if ipaddress.ip_address(ip) not in expected_cidr:
+        raise ValueError(f"Host resolved to unexpected IP: {ip}")
+    
+    response = requests.get(url, timeout=5)
+    return response.json()
+```
+
+WHY IT'S DANGEROUS:
+
+SSRF vulnerabilities enable:
+- Access to internal services (databases, Redis, Kafka, Elasticsearch on localhost)
+- Credential theft from cloud metadata services (AWS, GCP, Azure)
+- Port scanning of internal network to identify other services
+- Attacks on internal services that don't have external rate limiting/protection
+- File access via file:// protocol to read /etc/passwd, private keys, etc.
+- Chaining with other vulnerabilities to achieve RCE
+- Bypass of WAF/firewall rules because requests originate from the server
+
+SSRF is particularly dangerous in microservices/cloud environments where many internal services are accessible and metadata services expose credentials. The 2021 Capital One breach was caused by SSRF to AWS metadata service, exposing 100 million customer records.

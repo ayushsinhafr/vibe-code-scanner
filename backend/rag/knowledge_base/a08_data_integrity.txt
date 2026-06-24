@@ -1,0 +1,177 @@
+OWASP A08: Data Integrity Failures (Formerly A08 - Insecure Deserialization)
+
+DESCRIPTION:
+Data Integrity Failures occur when applications deserialize untrusted data without verification. This includes:
+- Deserializing JSON/YAML/Pickle from untrusted sources
+- Unsafe deserialization allowing code execution (Python pickle, Java serialization)
+- No validation of deserialized objects
+- Type confusion attacks
+- Gadget chain attacks (leveraging library functions)
+- Modifying serialized data to bypass checks
+- Deserialization of objects with dangerous constructors
+
+Deserialization vulnerabilities often lead directly to Remote Code Execution (RCE).
+
+REAL CVE EXAMPLES:
+
+1. CVE-2015-4852 (Java Deserialization RCE in Apache Commons):
+   - Many Java libraries gadget chains allowed RCE through deserialization
+   - Affected widely-used libraries: Spring, Struts, WebLogic
+   - Result: Remote code execution from untrusted serialized objects
+   - Impact: Compromised millions of Java applications worldwide
+
+2. CVE-2020-5902 (F5 BIG-IP Deserialization RCE):
+   - Unsafe deserialization of untrusted configuration data
+   - Attackers could craft malicious serialized Python objects
+   - Result: Remote code execution as root
+   - Impact: Enterprise load balancers compromised
+
+VULNERABLE CODE PATTERN (Python):
+
+```python
+import pickle
+import json
+from flask import request
+
+# BUG 1: Pickle untrusted data (CRITICAL)
+@app.post("/deserialize")
+def unsafe_deserialize():
+    data = request.files['file'].read()
+    obj = pickle.loads(data)  # Can execute arbitrary code!
+    return obj
+
+# BUG 2: JSON with object_hook allowing arbitrary objects
+def unsafe_json_deserialize(json_string):
+    def object_hook(d):
+        import importlib
+        if '__module__' in d and '__name__' in d:
+            module = importlib.import_module(d['__module__'])
+            return getattr(module, d['__name__'])
+        return d
+    return json.loads(json_string, object_hook=object_hook)
+
+# BUG 3: Modifying deserialized objects without validation
+@app.post("/update_user")
+def update_user(serialized_user):
+    user = pickle.loads(serialized_user)
+    user.is_admin = True  # Attacker can set this!
+    db.save(user)
+
+# BUG 4: Type confusion
+@app.post("/process")
+def process_data(data):
+    obj = json.loads(data)
+    if isinstance(obj, dict) and obj.get("amount"):
+        transfer_money(obj["amount"])  # What if amount is a list or object?
+
+# BUG 5: YAML deserialization (supports code execution)
+import yaml
+@app.post("/config")
+def load_config(config_file):
+    config = yaml.load(config_file)  # Can execute code!
+    return config
+```
+
+SECURE CODE PATTERN:
+
+```python
+import json
+from typing import Dict, Any
+import yaml
+
+# FIX 1: Avoid pickle for untrusted data; use JSON instead
+@app.post("/deserialize")
+def safe_deserialize():
+    data = request.get_json()
+    # JSON deserialization cannot execute code
+    if not isinstance(data, dict):
+        raise ValueError("Expected JSON object")
+    return data
+
+# FIX 2: JSON with strict type validation
+def safe_json_deserialize(json_string: str) -> Dict[str, Any]:
+    data = json.loads(json_string)
+    # Only allow specific types
+    if not isinstance(data, dict):
+        raise ValueError("Expected dictionary")
+    for key, value in data.items():
+        if not isinstance(key, str):
+            raise ValueError("Keys must be strings")
+        if not isinstance(value, (str, int, float, bool, type(None), list, dict)):
+            raise ValueError(f"Unsupported type for {key}")
+    return data
+
+# FIX 3: Validate deserialized data against schema
+from pydantic import BaseModel
+
+class UserUpdate(BaseModel):
+    name: str
+    email: str
+    # is_admin field NOT included - can't be modified this way
+
+@app.post("/update_user")
+def update_user(user_update: UserUpdate):
+    user = db.get_user(current_user.id)
+    user.name = user_update.name
+    user.email = user_update.email
+    # is_admin remains unchanged
+    db.save(user)
+
+# FIX 4: Strict type checking in schema validation
+class TransferRequest(BaseModel):
+    amount: float
+    recipient_id: int
+    
+    def __init__(self, **data):
+        super().__init__(**data)
+        if not (0 < self.amount < 1000000):
+            raise ValueError("Invalid amount")
+        if self.recipient_id <= 0:
+            raise ValueError("Invalid recipient")
+
+@app.post("/transfer")
+def transfer_money(request: TransferRequest):
+    # amount and recipient_id are guaranteed to be correct types and ranges
+    transfer_money(request.amount, request.recipient_id)
+
+# FIX 5: YAML with safe loader only
+@app.post("/config")
+def load_config_safe(config_file):
+    config = yaml.safe_load(config_file)  # Cannot execute code
+    # Then validate against schema
+    if not isinstance(config, dict):
+        raise ValueError("Config must be dictionary")
+    return config
+
+# FIX 6: If pickle is absolutely required (internal data only)
+import pickle
+from hmac import compare_digest
+import hashlib
+
+PICKLE_KEY = os.getenv("PICKLE_HMAC_KEY")
+
+def safe_pickle_dump(obj):
+    serialized = pickle.dumps(obj)
+    hmac = hashlib.sha256(serialized + PICKLE_KEY.encode()).digest()
+    return hmac + serialized  # Prepend HMAC
+
+def safe_pickle_load(data):
+    hmac = data[:32]
+    serialized = data[32:]
+    expected_hmac = hashlib.sha256(serialized + PICKLE_KEY.encode()).digest()
+    if not compare_digest(hmac, expected_hmac):
+        raise ValueError("Data integrity check failed")
+    return pickle.loads(serialized)  # Now safe - we verified it
+```
+
+WHY IT'S DANGEROUS:
+
+Deserialization vulnerabilities lead to:
+- Remote Code Execution (RCE): arbitrary code runs on the server
+- Complete system compromise: attacker becomes root/system user
+- Data theft: access to databases, files, credentials
+- Installation of malware, backdoors, cryptominers
+- Lateral movement to other systems on the network
+- Bypass of all other security measures
+
+Pickle deserialization is particularly dangerous in Python because pickle can execute arbitrary code during deserialization. A single `.pickle()` call on untrusted data is a critical vulnerability. This is why major libraries (Django, Celery) have had severe vulnerabilities from deserialization.

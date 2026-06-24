@@ -1,0 +1,129 @@
+OWASP A03: Injection
+
+DESCRIPTION:
+Injection vulnerabilities occur when untrusted user input is interpreted as code by the application. Attackers can inject malicious payloads into data streams, allowing execution of arbitrary code or commands. Common injection types include:
+- SQL Injection: Inject SQL commands into database queries
+- Command Injection: Execute arbitrary system commands via shell
+- LDAP Injection: Modify LDAP queries
+- XPath Injection: Inject into XML path expressions
+- Code Injection (eval/exec): Execute arbitrary Python/JavaScript code
+- OS Command Injection: Execute shell commands
+
+Injection flaws are among the most dangerous because a single vulnerability can compromise entire databases or servers.
+
+REAL CVE EXAMPLES:
+
+1. CVE-2019-9193 (PostgreSQL Remote Code Execution):
+   - PostgreSQL's COPY TO/FROM PROGRAM functionality vulnerable to injection
+   - Attackers could copy queries to arbitrary shell commands
+   - Result: Execute commands as postgres user
+   - Impact: Complete database server compromise
+
+2. CVE-2021-22911 (Apache OFBiz SQL Injection):
+   - Dynamic query construction with user input
+   - No parameterized queries used
+   - Result: Attackers could read/modify entire database
+   - Impact: Business data theft, website defacement
+
+VULNERABLE CODE PATTERN (Python):
+
+```python
+import os
+import sqlite3
+
+# BUG 1: SQL Injection via string concatenation
+def get_user_sql(user_id):
+    query = f"SELECT * FROM users WHERE id = {user_id}"
+    cursor.execute(query)
+    return cursor.fetchone()
+
+# BUG 2: Command Injection via os.system
+def get_file_info(filename):
+    result = os.system(f"ls -la {filename}")
+    return result
+
+# BUG 3: Code injection via eval
+def execute_rule(rule_string):
+    return eval(rule_string)  # Attacker can inject: "__import__('os').system('rm -rf /')"
+
+# BUG 4: Dynamic SQL with user input
+def search_products(search_term):
+    query = "SELECT * FROM products WHERE name LIKE '%" + search_term + "%'"
+    products = db.execute(query)
+    return products
+
+# BUG 5: Shell command injection
+def generate_report(report_name):
+    cmd = f"echo 'Report: {report_name}' > /tmp/report.txt"
+    os.system(cmd)
+```
+
+SECURE CODE PATTERN:
+
+```python
+import subprocess
+import sqlite3
+from sqlalchemy import text
+
+# FIX 1: Use parameterized queries (prepared statements)
+def get_user_sql_secure(user_id):
+    query = "SELECT * FROM users WHERE id = ?"
+    cursor.execute(query, (user_id,))
+    return cursor.fetchone()
+
+# FIX 2: Use subprocess with array args (no shell interpretation)
+def get_file_info_secure(filename):
+    if not filename.startswith("/home/user/"):
+        raise ValueError("Invalid path")
+    result = subprocess.run(["ls", "-la", filename], capture_output=True)
+    return result.stdout.decode()
+
+# FIX 3: Never use eval; use safe alternatives
+def execute_rule_secure(rule_string):
+    # Option 1: Use a whitelist of allowed functions
+    safe_namespace = {"max": max, "min": min, "abs": abs}
+    return eval(rule_string, {"__builtins__": {}}, safe_namespace)
+    
+    # Option 2: Better - parse and validate the rule
+    import ast
+    try:
+        tree = ast.parse(rule_string, mode='eval')
+        # Only allow specific node types
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.Expression, ast.BinOp, ast.Constant, ast.Name)):
+                raise ValueError("Disallowed operation")
+        return eval(rule_string)
+    except SyntaxError:
+        raise ValueError("Invalid rule")
+
+# FIX 4: Use ORM or parameterized queries
+def search_products_secure(search_term):
+    query = "SELECT * FROM products WHERE name LIKE ?"
+    products = db.execute(query, (f"%{search_term}%",))
+    return products
+
+# FIX 5: Use subprocess.run with list args, not shell
+def generate_report_secure(report_name):
+    # Validate report name
+    import re
+    if not re.match(r"^[a-zA-Z0-9_-]+$", report_name):
+        raise ValueError("Invalid report name")
+    
+    # Use subprocess with shell=False
+    content = f"Report: {report_name}"
+    with open(f"/tmp/{report_name}.txt", "w") as f:
+        f.write(content)  # Write directly, no shell needed
+```
+
+WHY IT'S DANGEROUS:
+
+Injection vulnerabilities enable:
+- Complete database access: read all data, modify records, delete tables
+- Execute arbitrary code on the server: install malware, create backdoors
+- Steal authentication tokens and impersonate users
+- Encrypt data for ransom (ransomware)
+- Modify website content visible to all users
+- Access files outside the application's directory
+- Network lateral movement to other systems
+
+Injection is dangerous because it requires minimal attacker skill compared to other exploits. A simple ' OR '1'='1 SQL injection can bypass login forms. It's a fundamental vulnerability class affecting every programming language and framework.

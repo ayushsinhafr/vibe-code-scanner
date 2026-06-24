@@ -1,0 +1,154 @@
+OWASP A05: Security Misconfiguration
+
+DESCRIPTION:
+Security Misconfiguration occurs when applications are deployed without appropriate security hardening. This includes:
+- Running with debug mode enabled in production
+- CORS wildcard (*) allowing any origin
+- Default credentials not changed (admin/admin)
+- Unnecessary services/features left enabled
+- Missing security headers (HSTS, CSP, X-Frame-Options)
+- Unnecessary HTTP methods enabled (PUT, DELETE, TRACE)
+- No HTTPS enforcement
+- Verbose error messages revealing system information
+- Old/outdated dependencies with known vulnerabilities
+
+Common in containerized and cloud deployments where configuration is often overlooked.
+
+REAL CVE EXAMPLES:
+
+1. CVE-2017-5638 (Apache Struts Debug Mode):
+   - Apache Struts left in debug mode in production deployments
+   - Debug endpoints exposed sensitive information
+   - Result: Information disclosure leading to RCE chain
+   - Impact: Equifax data breach (147M records)
+
+2. CVE-2019-2725 (Oracle WebLogic Default Credentials):
+   - Default T3 protocol credentials not removed
+   - Accessible on standard ports without authentication
+   - Result: Remote code execution via T3 deserialization
+   - Impact: Enterprise systems compromised worldwide
+
+VULNERABLE CODE PATTERN (Python):
+
+```python
+from fastapi import FastAPI
+
+# BUG 1: Debug mode enabled in production
+app = FastAPI(debug=True)  # Should be False in production
+
+# BUG 2: CORS wildcard - accepts any origin
+from fastapi.middleware.cors import CORSMiddleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # Dangerous!
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# BUG 3: Default credentials
+DEFAULT_USERNAME = "admin"
+DEFAULT_PASSWORD = "admin"
+
+# BUG 4: Verbose error messages
+@app.get("/api/data")
+def get_data():
+    try:
+        data = db.query(sensitive_data)
+    except Exception as e:
+        return {"error": str(e)}  # Stack traces exposed to clients!
+
+# BUG 5: No HTTPS enforcement
+@app.get("/login")
+def login(username: str, password: str):
+    # User credentials sent over HTTP!
+    return authenticate(username, password)
+
+# BUG 6: Old dependencies with known CVEs
+# requirements.txt:
+# django==2.1.0  # Has known XSS vulnerability
+# requests==2.6.0  # SSL verification bypass vulnerability
+```
+
+SECURE CODE PATTERN:
+
+```python
+import os
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+
+# FIX 1: Debug mode from environment
+DEBUG = os.getenv("DEBUG", "false").lower() == "true"
+app = FastAPI(debug=DEBUG)
+
+# FIX 2: CORS with specific origins
+ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "http://localhost:5173").split(",")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS,  # Specific origins only
+    allow_credentials=True,
+    allow_methods=["GET", "POST"],  # Specific methods only
+    allow_headers=["Content-Type", "Authorization"],
+)
+
+# FIX 3: Trusted host middleware
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=["example.com", "www.example.com"]
+)
+
+# FIX 4: Security headers middleware
+@app.middleware("http")
+async def add_security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-XSS-Protection"] = "1; mode=block"
+    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    return response
+
+# FIX 5: Enforce HTTPS
+@app.middleware("http")
+async def enforce_https(request, call_next):
+    if request.url.scheme != "https" and not DEBUG:
+        raise HTTPException(status_code=403, detail="HTTPS required")
+    return await call_next(request)
+
+# FIX 6: Generic error messages
+@app.get("/api/data")
+def get_data():
+    try:
+        data = db.query(sensitive_data)
+        return data
+    except Exception as e:
+        # Log full error internally, return generic message to client
+        logger.error(f"Data retrieval failed: {str(e)}")
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+# FIX 7: Keep dependencies updated
+# requirements.txt:
+# django==4.2.3  # Latest stable version
+# requests==2.31.0  # Up-to-date version
+# Use: pip install --upgrade pip && pip install -r requirements.txt
+
+# FIX 8: Environment variables for credentials
+ADMIN_USER = os.getenv("ADMIN_USER")
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD")
+if not ADMIN_USER or not ADMIN_PASSWORD:
+    raise ValueError("Admin credentials must be set via environment")
+```
+
+WHY IT'S DANGEROUS:
+
+Security misconfiguration leads to:
+- Information disclosure: Stack traces reveal system architecture and vulnerabilities
+- Debug endpoints exposing sensitive data and functions
+- Default credentials allowing immediate compromise
+- Exploitation of known CVEs in outdated dependencies
+- CORS misconfiguration allowing malicious websites to steal user data
+- Missing HTTPS allowing man-in-the-middle attacks
+- Unnecessary ports/services providing additional attack surface
+- Compliance violations (PCI-DSS, HIPAA, SOC2)
+
+Misconfigurations are often the easiest vulnerabilities to exploit because they require no technical payload - just accessing the right URL or using default credentials. Many automated attack tools scan for these exact issues.

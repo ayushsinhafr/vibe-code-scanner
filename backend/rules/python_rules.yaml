@@ -1,0 +1,94 @@
+rules:
+  - id: dangerous-os-system
+    pattern: os.system(...)
+    message: "Command injection risk: os.system() executes shell commands. Use subprocess with a list of arguments instead."
+    severity: ERROR
+    languages: [python]
+
+  - id: dangerous-subprocess-shell
+    pattern: subprocess.call(..., shell=True, ...)
+    message: "Command injection risk: subprocess with shell=True is dangerous. Avoid passing untrusted input."
+    severity: ERROR
+    languages: [python]
+
+  - id: dangerous-subprocess-run-shell
+    pattern: subprocess.run(..., shell=True, ...)
+    message: "Command injection risk: subprocess.run() with shell=True. Use a list of arguments instead."
+    severity: ERROR
+    languages: [python]
+
+  - id: dangerous-eval
+    pattern: eval(...)
+    message: "Code injection risk: eval() executes arbitrary Python code. Never use with user input."
+    severity: ERROR
+    languages: [python]
+
+  - id: dangerous-exec
+    pattern: exec(...)
+    message: "Code injection risk: exec() executes arbitrary Python code. Avoid using with user input."
+    severity: ERROR
+    languages: [python]
+
+  - id: hardcoded-password
+    patterns:
+      - pattern: $VAR = "..."
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: ".*(password|passwd|pwd|secret|api_key|token|auth).*"
+    message: "Hardcoded secret detected: '$VAR' contains a hardcoded credential. Use environment variables instead."
+    severity: WARNING
+    languages: [python]
+
+  - id: hardcoded-password-single-quote
+    patterns:
+      - pattern: $VAR = '...'
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: ".*(password|passwd|pwd|secret|api_key|token|auth).*"
+    message: "Hardcoded secret detected: '$VAR' contains a hardcoded credential. Use environment variables instead."
+    severity: WARNING
+    languages: [python]
+
+  - id: sql-injection-format-string
+    patterns:
+      - pattern: $CURSOR.execute("..." % ...)
+    message: "SQL injection risk: Using string formatting in SQL queries. Use parameterized queries instead."
+    severity: ERROR
+    languages: [python]
+
+  - id: sql-injection-fstring
+    patterns:
+      - pattern: $CURSOR.execute(f"...")
+    message: "SQL injection risk: Using f-string in SQL query. Use parameterized queries instead."
+    severity: ERROR
+    languages: [python]
+
+  - id: dangerous-pickle
+    pattern: pickle.loads(...)
+    message: "Deserialization risk: pickle.loads() can execute arbitrary code. Never unpickle untrusted data."
+    severity: ERROR
+    languages: [python]
+
+  - id: weak-md5-hash
+    pattern: hashlib.md5(...)
+    message: "Weak cryptography: MD5 is cryptographically broken. Use hashlib.sha256() or better."
+    severity: WARNING
+    languages: [python]
+
+  - id: weak-sha1-hash
+    pattern: hashlib.sha1(...)
+    message: "Weak cryptography: SHA1 is deprecated for security use. Use hashlib.sha256() or better."
+    severity: WARNING
+    languages: [python]
+
+  - id: insecure-random
+    pattern: random.random(...)
+    message: "Insecure randomness: random.random() is not cryptographically secure. Use secrets module for security-sensitive code."
+    severity: WARNING
+    languages: [python]
+
+  - id: debug-mode-flask
+    pattern: app.run(..., debug=True, ...)
+    message: "Insecure configuration: Flask debug mode is enabled. Disable in production."
+    severity: WARNING
+    languages: [python]

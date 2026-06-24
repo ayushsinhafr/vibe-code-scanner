@@ -1,0 +1,87 @@
+OWASP A01: Broken Access Control
+
+DESCRIPTION:
+Broken Access Control occurs when applications fail to enforce proper restrictions on what authenticated users can do. This includes failing to check authorization before exposing resources, allowing users to bypass authentication, or permitting privilege escalation. Common issues include:
+- Direct object references (IDOR) without authorization checks
+- Horizontal privilege escalation (accessing other users' data)
+- Vertical privilege escalation (users gaining admin rights)
+- Missing authorization checks on sensitive actions
+- Session fixation or role-based access bypasses
+
+This vulnerability exposes an organization to data theft, unauthorized modifications, and complete account takeover.
+
+REAL CVE EXAMPLES:
+
+1. CVE-2019-6340 (Drupal Remote Code Execution via REST API):
+   - An attacker could bypass authorization checks in Drupal's REST API
+   - Unauthenticated users could create and update entities
+   - Result: Remote code execution with system privileges
+   - Impact: Complete system compromise
+
+2. CVE-2021-21224 (Google Chrome Improper Access Control):
+   - Chrome's policy system had improper access control in downloads
+   - Attackers could bypass download restrictions
+   - Result: Malicious file execution without user warning
+   - Impact: User system compromise
+
+VULNERABLE CODE PATTERN (Python):
+
+```python
+@app.get("/api/users/{user_id}")
+def get_user(user_id: int):
+    # BUG: No check if current user owns this user_id
+    user = db.query(User).filter(User.id == user_id).first()
+    return user
+
+@app.post("/api/admin/create-role")
+def create_admin_role(role_name: str, current_user: User = Depends(get_current_user)):
+    # BUG: No check if current_user is an admin
+    new_role = Role(name=role_name, permissions="*")
+    db.add(new_role)
+    db.commit()
+    return new_role
+```
+
+SECURE CODE PATTERN:
+
+```python
+from functools import wraps
+
+def require_permission(permission: str):
+    def decorator(func):
+        @wraps(func)
+        def wrapper(*args, current_user: User = Depends(get_current_user), **kwargs):
+            if permission not in current_user.permissions:
+                raise HTTPException(status_code=403, detail="Forbidden")
+            return func(*args, current_user=current_user, **kwargs)
+        return wrapper
+    return decorator
+
+@app.get("/api/users/{user_id}")
+def get_user(user_id: int, current_user: User = Depends(get_current_user)):
+    # FIX: Verify ownership
+    user = db.query(User).filter(User.id == user_id).first()
+    if user.id != current_user.id and current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Forbidden")
+    return user
+
+@app.post("/api/admin/create-role")
+@require_permission("admin:create_role")
+def create_admin_role(role_name: str, current_user: User = Depends(get_current_user)):
+    # FIX: Check admin permission first
+    new_role = Role(name=role_name, permissions=["read"])  # Restricted permissions
+    db.add(new_role)
+    db.commit()
+    return new_role
+```
+
+WHY IT'S DANGEROUS:
+
+Broken access control is the #1 vulnerability in OWASP Top 10. Attackers exploit it to:
+- Access other users' personal data, health records, financial information
+- Modify or delete data they shouldn't touch
+- Escalate privileges to admin level
+- Perform actions as other users
+- Bypass entire security models
+
+Unlike injection attacks that require technical payload crafting, access control bypasses often work with simple URL manipulation or parameter tampering. A single missing authorization check can expose millions of user records.

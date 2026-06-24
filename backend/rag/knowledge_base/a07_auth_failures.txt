@@ -1,0 +1,192 @@
+OWASP A07: Authentication Failures
+
+DESCRIPTION:
+Authentication Failures occur when applications fail to properly identify and verify users. This includes:
+- Hardcoded credentials in source code
+- Weak password requirements (no minimum length, special chars)
+- No rate limiting on login attempts (brute force vulnerable)
+- Session tokens stored insecurely
+- Session tokens with predictable values
+- No multi-factor authentication (MFA)
+- Password recovery process is insecure (predictable questions)
+- Credentials transmitted without encryption
+- No session timeout
+- JWT tokens without proper verification
+- Session fixation vulnerabilities
+
+Authentication is the foundation of security; failures here compromise everything.
+
+REAL CVE EXAMPLES:
+
+1. CVE-2019-2725 (Citrix NetScaler Hardcoded Credentials):
+   - Hardcoded default credentials in Citrix appliances
+   - Credentials visible in plaintext in application files
+   - Result: Remote code execution on thousands of appliances
+   - Impact: Enterprise network compromise worldwide
+
+2. CVE-2020-14625 (Zoom Authentication Bypass):
+   - Weak verification of meeting passwords
+   - Attackers could bruteforce 6-digit meeting IDs (1M combinations)
+   - Result: Unauthorized access to private meetings
+   - Impact: Privacy breaches, sensitive data exposure
+
+VULNERABLE CODE PATTERN (Python):
+
+```python
+import jwt
+from fastapi import Depends, HTTPException
+from datetime import datetime
+
+# BUG 1: Hardcoded credentials
+ADMIN_USERNAME = "admin"
+ADMIN_PASSWORD = "admin123"  # In source code!
+
+# BUG 2: No password requirements
+def is_valid_password(password):
+    return len(password) > 0  # No complexity requirements
+
+# BUG 3: JWT without secret rotation
+JWT_SECRET = "my_secret"  # Hardcoded, no rotation
+
+# BUG 4: No rate limiting on login
+@app.post("/login")
+def login(username: str, password: str):
+    # Attacker can try millions of passwords instantly
+    user = db.query(User).filter(User.username == username).first()
+    if user and user.password == password:  # Plaintext comparison!
+        token = jwt.encode({"user": username}, JWT_SECRET)
+        return {"access_token": token}
+    raise HTTPException(status_code=401)
+
+# BUG 5: Session tokens not stored securely
+@app.post("/login")
+def login_session(username: str, password: str):
+    token = random.randint(1000, 9999)  # Predictable!
+    response.set_cookie("session_token", token)  # Not httponly
+    return {"status": "ok"}
+
+# BUG 6: No session timeout
+SESSIONS = {}  # Never expires
+@app.get("/api/user")
+def get_user(session_token: str):
+    if session_token in SESSIONS:
+        return SESSIONS[session_token]  # Valid forever!
+
+# BUG 7: JWT not validated properly
+def decode_token_insecure(token):
+    return jwt.decode(token, options={"verify_signature": False})  # No verification!
+
+# BUG 8: Credentials in logs
+def login_logged(username: str, password: str):
+    logger.info(f"Login attempt: {username}:{password}")  # Password in logs!
+```
+
+SECURE CODE PATTERN:
+
+```python
+import jwt
+import bcrypt
+import os
+from datetime import datetime, timedelta
+from fastapi import Depends, HTTPException
+from slowapi import Limiter
+from slowapi.util import get_remote_address
+import secrets
+
+# FIX 1: Credentials from environment
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME")
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD")  # Hashed in env
+
+# FIX 2: Strong password requirements
+def is_valid_password(password):
+    import re
+    if len(password) < 12:
+        return False
+    if not re.search(r"[a-z]", password):
+        return False
+    if not re.search(r"[A-Z]", password):
+        return False
+    if not re.search(r"[0-9]", password):
+        return False
+    if not re.search(r"[!@#$%^&*]", password):
+        return False
+    return True
+
+# FIX 3: Rotating JWT secret
+JWT_SECRET = os.getenv("JWT_SECRET")
+JWT_ALGORITHM = "HS256"
+
+# FIX 4: Rate limiting on login
+limiter = Limiter(key_func=get_remote_address)
+
+@app.post("/login")
+@limiter.limit("5/minute")  # Max 5 attempts per minute
+def login_secure(request, username: str, password: str):
+    user = db.query(User).filter(User.username == username).first()
+    if not user or not bcrypt.checkpw(password.encode(), user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    
+    # Create JWT token with expiration
+    expires = datetime.utcnow() + timedelta(hours=1)
+    token = jwt.encode(
+        {"user": username, "exp": expires},
+        JWT_SECRET,
+        algorithm=JWT_ALGORITHM
+    )
+    return {"access_token": token, "token_type": "bearer"}
+
+# FIX 5: Secure session tokens
+def generate_session_token():
+    return secrets.token_urlsafe(32)  # Cryptographically random
+
+@app.post("/login/session")
+def login_session_secure(username: str, password: str, response):
+    user = db.query(User).filter(User.username == username).first()
+    if not user or not bcrypt.checkpw(password.encode(), user.password_hash):
+        raise HTTPException(status_code=401)
+    
+    token = generate_session_token()
+    expires = datetime.utcnow() + timedelta(hours=1)
+    db.add(Session(token=token, user_id=user.id, expires=expires))
+    db.commit()
+    
+    response.set_cookie(
+        "session_token",
+        token,
+        httponly=True,  # Not accessible via JavaScript
+        secure=True,    # Only sent over HTTPS
+        samesite="Strict"  # CSRF protection
+    )
+    return {"status": "ok"}
+
+# FIX 6: Session timeout
+@app.get("/api/user")
+def get_user_secure(session_token: str):
+    session = db.query(Session).filter(Session.token == session_token).first()
+    if not session or session.expires < datetime.utcnow():
+        raise HTTPException(status_code=401, detail="Session expired")
+    return session.user
+
+# FIX 7: JWT validation with signature check
+def decode_token_secure(token: str):
+    try:
+        return jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+# FIX 8: Never log credentials
+def login_logged_secure(username: str, password: str):
+    logger.info(f"Login attempt for user: {username}")  # Username only, no password
+```
+
+WHY IT'S DANGEROUS:
+
+Authentication failures enable:
+- Complete account takeover: attackers become the victim
+- Access to personal data, financial information, health records
+- Unauthorized actions performed as legitimate users
+- Lateral movement to other systems using compromised credentials
+- Regulatory fines for security failures
+- Reputational damage and loss of user trust
+
+Hardcoded credentials are especially dangerous because they're often discovered during code reviews, posted to GitHub, or exposed in decompiled applications. A single set of hardcoded credentials can compromise entire organizations if used for database connections or admin panels.
